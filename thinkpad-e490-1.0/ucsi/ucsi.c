@@ -915,6 +915,8 @@ static int ucsi_get_src_pdos(struct ucsi_connector *con)
 {
 	int ret;
 
+	if (con->ucsi->quirks & UCSI_REUSE_SOURCE_PDOS)
+		con->num_pdos = 0;
 	ret = ucsi_get_pdos(con, TYPEC_SOURCE, 1, con->src_pdos);
 	if (ret < 0)
 		return ret;
@@ -933,7 +935,16 @@ static struct usb_power_delivery_capabilities *ucsi_get_pd_caps(struct ucsi_conn
 	struct usb_power_delivery_capabilities_desc pd_caps;
 	int ret;
 
-	ret = ucsi_get_pdos(con, role, is_partner, pd_caps.pdo);
+	/* Avoid querying the same charger twice during partner registration. */
+	if (is_partner && is_source(role) &&
+	    (con->ucsi->quirks & UCSI_REUSE_SOURCE_PDOS)) {
+		ret = con->num_pdos;
+		if (ret <= 0 || ret > PDO_MAX_OBJECTS)
+			return NULL;
+		memcpy(pd_caps.pdo, con->src_pdos, ret * sizeof(u32));
+	} else {
+		ret = ucsi_get_pdos(con, role, is_partner, pd_caps.pdo);
+	}
 	if (ret <= 0)
 		return ERR_PTR(ret);
 
@@ -1323,6 +1334,10 @@ static void ucsi_unregister_partner(struct ucsi_connector *con)
 	ucsi_unregister_cable(con);
 	typec_unregister_partner(con->partner);
 	memset(&con->partner_identity, 0, sizeof(con->partner_identity));
+	if (con->ucsi->quirks & UCSI_REUSE_SOURCE_PDOS) {
+		con->num_pdos = 0;
+		memset(con->src_pdos, 0, sizeof(con->src_pdos));
+	}
 	con->partner = NULL;
 }
 
@@ -2422,3 +2437,5 @@ module_exit(ucsi_module_exit);
 MODULE_AUTHOR("Heikki Krogerus <heikki.krogerus@linux.intel.com>");
 MODULE_LICENSE("GPL v2");
 MODULE_DESCRIPTION("USB Type-C Connector System Software Interface driver");
+
+MODULE_INFO(e490_patch, "1.0");

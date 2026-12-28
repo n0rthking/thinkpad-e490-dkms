@@ -344,6 +344,11 @@ static int ucsi_acpi_probe(struct platform_device *pdev)
 	if (IS_ERR(ua->ucsi))
 		return PTR_ERR(ua->ucsi);
 
+	if (dmi_match(DMI_SYS_VENDOR, "LENOVO") &&
+	    dmi_match(DMI_PRODUCT_VERSION, "ThinkPad E490") &&
+	    dmi_match(DMI_BIOS_VERSION, "R0YET54P (1.37 )"))
+		ua->ucsi->quirks |= UCSI_REUSE_SOURCE_PDOS;
+
 	ucsi_set_drvdata(ua->ucsi, ua);
 
 	status = acpi_install_notify_handler(ACPI_HANDLE(&pdev->dev),
@@ -418,3 +423,5 @@ module_platform_driver(ucsi_acpi_platform_driver);
 MODULE_AUTHOR("Heikki Krogerus <heikki.krogerus@linux.intel.com>");
 MODULE_LICENSE("GPL v2");
 MODULE_DESCRIPTION("UCSI ACPI driver");
+
+MODULE_INFO(e490_patch, "1.0");
