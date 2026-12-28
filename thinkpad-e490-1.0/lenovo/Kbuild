@@ -1,0 +1,1 @@
+obj-m := thinkpad_acpi.o
