@@ -9510,12 +9510,34 @@ static acpi_status tpacpi_battery_acpi_eval(char *method, int *ret, int param)
 	return AE_OK;
 }
 
+static DEFINE_MUTEX(e490_threshold_lock);
+
+static acpi_status tpacpi_read_threshold(char *method, int *ret, int battery)
+{
+	acpi_status status;
+	int discard;
+
+	if (!dmi_match(DMI_SYS_VENDOR, "LENOVO") ||
+	    !dmi_match(DMI_PRODUCT_VERSION, "ThinkPad E490") ||
+	    !dmi_match(DMI_BIOS_VERSION, "R0YET54P (1.37 )"))
+		return tpacpi_battery_acpi_eval(method, ret, battery);
+
+	/* After switching BCTG/BCSG the first result can be stale. */
+	mutex_lock(&e490_threshold_lock);
+	status = tpacpi_battery_acpi_eval(method, &discard, battery);
+	if (ACPI_SUCCESS(status))
+		status = tpacpi_battery_acpi_eval(method, ret, battery);
+	mutex_unlock(&e490_threshold_lock);
+
+	return status;
+}
+
 static int tpacpi_battery_get(int what, int battery, int *ret)
 {
 	switch (what) {
 	case THRESHOLD_START:
 		if (!battery_info.batteries[battery].start_support ||
-		    ACPI_FAILURE(tpacpi_battery_acpi_eval(GET_START, ret, battery)))
+		    ACPI_FAILURE(tpacpi_read_threshold(GET_START, ret, battery)))
 			return -ENODEV;
 
 		/* The value is in the low 8 bits of the response */
@@ -9523,7 +9545,7 @@ static int tpacpi_battery_get(int what, int battery, int *ret)
 		return 0;
 	case THRESHOLD_STOP:
 		if (!battery_info.batteries[battery].stop_support ||
-		    ACPI_FAILURE(tpacpi_battery_acpi_eval(GET_STOP, ret, battery)))
+		    ACPI_FAILURE(tpacpi_read_threshold(GET_STOP, ret, battery)))
 			return -ENODEV;
 		/* Value is in lower 8 bits */
 		*ret = *ret & 0xFF;
@@ -12432,3 +12454,5 @@ MODULE_LICENSE("GPL");
 
 module_init(thinkpad_acpi_module_init);
 module_exit(thinkpad_acpi_module_exit);
+
+MODULE_INFO(e490_patch, "1.0");
