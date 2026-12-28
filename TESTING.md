@@ -18,7 +18,7 @@ Tests with the same charger, port and cable narrowed the failure to the requests
 | Queried partner source capabilities once early, skipped partner sink query | Went out |
 | Reused the first source response and kept normal sink queries | Went out across repeated tests |
 
-The second partner source request or its timing is the strongest suspect. The final patch keeps notifications enabled and clears cached partner data on disconnect. If the cached PDO count is invalid, it skips registering those source capabilities. It adds no delay or extra refresh.
+The second partner source request or its timing is the strongest suspect. The 1.0 patch keeps notifications enabled and clears cached partner data on disconnect. If the cached PDO count is invalid, it skips registering those source capabilities. It adds no delay or extra refresh.
 
 UCSI sometimes reported zero volts while the battery was gaining energy, or a request for PDO 5 when only one PDO was reported. An immediate refresh and a 500 ms delay did not resolve these inconsistencies. Docking, alternate modes, suspend and resume need further testing.
 
@@ -26,6 +26,21 @@ UCSI sometimes reported zero volts while the battery was gaining energy, or a re
 
 Alternating the ACPI methods BCTG and BCSG sometimes produced the preceding method’s result, even with a one-second pause. The low byte of 0x350 represents 80 and the stop value in 0x300 maps to 100. Ten consecutive paired reads with the patch returned the configured 80% start and 100% stop. This checks reporting only. Physical charging cutoff was not measured.
 
-## Combined test
+## Combined test on 1.0
 
 DKMS installed all three modules for Fedora 45 kernels 7.3.10-300.fc45.x86_64 and 7.3.11-300.fc45.x86_64. After rebooting into 7.3.11 without the experimental boot arguments, all three loaded build IDs matched the patched files. Both sysfs threshold interfaces reported 80/100 and the LED went out on unplugging.
+
+## 2.0 design and validation plan
+
+A later five-read scan stalled on its fourth read even with two seconds between requests. A temporary prototype instead waited five seconds after connection and requested offset zero, then offset four two seconds later. The RDO 0x53851545 selected position five. Responses 0x0801912c and 0x00064145 decoded to 5 V at 3 A and 20 V at 3.25 A. The five sysfs fields matched, the LED went out and AC and UCSI were offline within five seconds.
+
+2.0 schedules per-connector reads under the port lock. A generation counter rejects stale work after detach, suspend or a changed contract. Resume checks status even when there was no previous partner. The first and selected profiles are the only known entries. The maximums cover those entries only. Current and voltage describe the PD contract, not measured power. Unsupported profiles, slow reads and invalid replies can leave values at zero. Full partner PDO enumeration is disabled. Local port capabilities and notifications remain enabled.
+
+### Hardware tests still needed
+
+1. Reboot unplugged, verify all three builds and check both threshold interfaces.
+2. Run `python3 scripts/cycles.py` from the repository root with kernel journal access. Use one charger at a time with the other Ugreen output empty. Follow the prompts for three cycles per charger. The script compares a 15-second snapshot with the latest logged RDO and PDO pair, checks cache clearing and asks about the LED. A full battery or charge thresholds may prevent charging while online.
+3. Boot with a charger connected. Wait 15 seconds and compare `cat /sys/class/power_supply/ucsi*/uevent` with `journalctl -k -b -g 'E490 PD|E490 skipped'`. Unplug and check that both online flags clear and the LED goes out.
+4. Repeat the checks after suspend with the charger left attached, removed during sleep and connected during sleep. Check a quick disconnect before the five-second read and a reconnect with the other supply. Check for stale values or duplicate requests. A real contract change and dock behavior also need hardware coverage.
+
+Stop testing if power stays online or the LED stays lit. Save the log and leave the port disconnected. The cycle script never reloads modules or writes to sysfs.

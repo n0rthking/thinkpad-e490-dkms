@@ -9,7 +9,7 @@ echo "Checking $k"
 for m in thinkpad_acpi ucsi_acpi typec_ucsi; do
  f=$(modinfo -k "$k" -n "$m")
  printf '%s: %s ' "$m" "$f"
- [[ $(modinfo -F e490_patch "$f") == 1.0 ]] || { echo 'patch missing'; exit 1; }
+ [[ $(modinfo -F e490_patch "$f") == 2.0 ]] || { echo 'patch missing'; exit 1; }
  echo 'patched on disk'
  if [[ $k == "$(uname -r)" ]]; then
   if [[ -d /sys/module/$m ]]; then
