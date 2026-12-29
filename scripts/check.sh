@@ -6,7 +6,7 @@ sha256sum --quiet -c SHA256SUMS
 for script in *.sh scripts/*.sh; do bash -n "$script"; done
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-pkg=thinkpad-e490-1.0
+pkg=thinkpad-e490-2.1
 u=drivers/usb/typec/ucsi
 t=drivers/platform/x86/lenovo
 mkdir -p "$tmp/$u" "$tmp/$t"
@@ -30,7 +30,7 @@ for kernel in "$@"; do
     make -s -j4 -C "$build" M="$tmp/$kernel" W=1 modules
     for module in lenovo/thinkpad_acpi ucsi/ucsi_acpi ucsi/typec_ucsi; do
         file="$tmp/$kernel/$module.ko"
-        [[ $(modinfo -F e490_patch "$file") == 1.0 ]]
+        [[ $(modinfo -F e490_patch "$file") == 2.1 ]]
         [[ $(modinfo -F vermagic "$file") == "$kernel "* ]]
     done
     echo "Build passed for $kernel"

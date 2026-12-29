@@ -510,7 +510,7 @@ struct ucsi {
 
 /* USB4 connection can imply that USB communcation is supported */
 #define UCSI_USB4_IMPLIES_USB	BIT(2)
-#define UCSI_REUSE_SOURCE_PDOS	BIT(3)
+#define UCSI_E490_DELAYED_PDOS	BIT(3)
 };
 
 #define UCSI_MAX_DATA_LENGTH(u) (((u)->version < UCSI_VERSION_2_0) ? 0x10 : 0xff)
@@ -575,6 +575,18 @@ struct ucsi_connector {
 	/* USB PD identity */
 	struct usb_pd_identity partner_identity;
 	struct usb_pd_identity cable_identity;
+
+	/* E490 sparse source cache state, protected by lock. */
+	struct {
+		u32 generation;
+		u32 rdo;
+		u32 first;
+		bool suspended;
+		bool watching;
+		int mismatch;
+		struct notifier_block ac_event;
+		struct delayed_work ac_check;
+	} e490;
 };
 
 int ucsi_send_command(struct ucsi *ucsi, u64 command,

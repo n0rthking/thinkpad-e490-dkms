@@ -12455,4 +12455,4 @@ MODULE_LICENSE("GPL");
 module_init(thinkpad_acpi_module_init);
 module_exit(thinkpad_acpi_module_exit);
 
-MODULE_INFO(e490_patch, "1.0");
+MODULE_INFO(e490_patch, "2.1");
