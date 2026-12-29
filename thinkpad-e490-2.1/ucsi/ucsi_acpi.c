@@ -424,4 +424,4 @@ MODULE_AUTHOR("Heikki Krogerus <heikki.krogerus@linux.intel.com>");
 MODULE_LICENSE("GPL v2");
 MODULE_DESCRIPTION("UCSI ACPI driver");
 
-MODULE_INFO(e490_patch, "2.0");
+MODULE_INFO(e490_patch, "2.1");

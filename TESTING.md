@@ -36,7 +36,15 @@ A later five-read scan stalled on its fourth read even with two seconds between 
 
 2.0 schedules per-connector reads under the port lock. A generation counter rejects stale work after detach, suspend or a changed contract. Resume checks status even when there was no previous partner. The first and selected profiles are the only known entries. The maximums cover those entries only. Current and voltage describe the PD contract, not measured power. Unsupported profiles, slow reads and invalid replies can leave values at zero. Full partner PDO enumeration is disabled. Local port capabilities and notifications remain enabled.
 
-### Hardware tests still needed
+### 2.0 and temporary prototype results
+
+Three normal cycles per charger passed with DKMS 2.0. Lenovo selected position 4 and Ugreen position 5. Both negotiated 20 V at 3.25 A. On first unplug after a connected boot, AC went offline while UCSI kept the partner until the next resume. The first source read after S3 returned 0x59230010 at both five and ten seconds on Lenovo. The ten-second trace showed byte four changing from 0x20 to 0x59.
+
+A separate Ugreen S3 prototype run kept the validated cache, issued no source reads after suspend and saw an ACK-only CCI of 0x20000000 at unplug. A targeted GET_CONNECTOR_STATUS 1.559 seconds after the AC disconnect query returned status 0x00035000 and RDO zero. The partner was gone by the two-second sample. A separate attempt without sleep is excluded from resume results. It showed AC online with no UCSI partner, motivating an attachment check.
+
+## 2.1 candidate hardware tests
+
+Start unplugged. Run `python3 scripts/cycles.py --sleep` after reboot. Use KDE Sleep once with each charger, leaving it connected until prompted. The test verifies an actual deep-sleep transition, a retained contract and disconnection before moving to the other charger. The log records `E490 check attach` or `E490 check detach` when the recovery path actually runs. A passing ordinary cycle alone does not demonstrate recovery. Inspect any nonzero return or persistent mismatch.
 
 1. Reboot unplugged, verify all three builds and check both threshold interfaces.
 2. Run `python3 scripts/cycles.py` from the repository root with kernel journal access. Use one charger at a time with the other Ugreen output empty. Follow the prompts for three cycles per charger. The script compares a 15-second snapshot with the latest logged RDO and PDO pair, checks cache clearing and asks about the LED. A full battery or charge thresholds may prevent charging while online.

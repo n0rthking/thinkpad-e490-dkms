@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Read-only, interactive E490 charger checks. Run after booting DKMS 2.0."""
+"""Read-only, interactive E490 charger checks. Run after booting DKMS 2.1."""
 import os
 import re
 import subprocess
@@ -14,7 +14,7 @@ PS = Path('/sys/class/power_supply')
 PARTNER = Path('/sys/class/typec/port0-partner')
 FIELDS = ('VOLTAGE_MIN', 'VOLTAGE_MAX', 'VOLTAGE_NOW', 'CURRENT_MAX', 'CURRENT_NOW')
 PD = re.compile(r'E490 PD rdo=([0-9a-f]+) first=([0-9a-f]+) selected=([0-9a-f]+) pos=(\d+)')
-FILTER = 'E490 PD|E490 skipped|ucsi_acpi|UCSI_GET_PDOS|GET_CONNECTOR_STATUS|ACPI Error'
+FILTER = 'E490 |PM: suspend entry|PM: suspend exit|ucsi_acpi USBC|UCSI_GET_PDOS|GET_CONNECTOR_STATUS|ACPI Error'
 
 
 def read(path):
@@ -55,13 +55,29 @@ def offline(d):
             d['battery'] != 'Charging' and not any(d['values']))
 
 
+KEEP = re.compile(PD.pattern.replace('E490 PD', 'E490 kept'))
+
+
+def resume_ok(messages, contract, d):
+    if 'PM: suspend entry (deep)' not in messages:
+        return False
+    wake = messages.rsplit('PM: suspend entry (deep)', 1)[1]
+    return ('PM: suspend exit' in wake and KEEP.findall(wake) == [contract]
+            and not PD.search(wake) and 'E490 skipped' not in wake
+            and d['partner'] and d['ac'] == d['online'] == '1'
+            and '[PD]' in d['usb'] and d['values'] == expected(contract))
+
+
 def main():
+    if sys.argv[1:] not in ([], ['--sleep']):
+        sys.exit('Usage: python3 scripts/cycles.py [--sleep]')
+    sleep_test = '--sleep' in sys.argv
     if os.geteuid() == 0 or not sys.stdin.isatty():
         sys.exit('Run as your normal user in a terminal.')
     subprocess.run([ROOT/'verify.sh'], check=True)
     if not offline(snapshot()):
         sys.exit('Start unplugged with AC and UCSI offline and the cache cleared.')
-    with tempfile.NamedTemporaryFile(mode='w', dir=ROOT, prefix='cycles-', suffix='.log',
+    with tempfile.NamedTemporaryFile(mode='w', dir=ROOT, prefix='sleep-' if sleep_test else 'cycles-', suffix='.log',
                                      delete=False) as log:
         def record(*args):
             print(*args, flush=True)
@@ -78,7 +94,7 @@ def main():
         record('Saving', log.name, os.uname().release, FIELDS)
         initial = thresholds()
         record('Thresholds', initial)
-        for cycle in range(1, 4):
+        for cycle in range(1, 2 if sleep_test else 4):
             for charger in ('Lenovo', 'Ugreen'):
                 record('Cycle', cycle, charger)
                 if not offline(snapshot()):
@@ -101,12 +117,25 @@ def main():
                     except ValueError as exc:
                         record(exc)
                 record('Attached verified', ok, 'published contracts', len(matches))
+                if sleep_test and ok:
+                    start = int(time.time())
+                    input(f'Use KDE Sleep now. Leave {charger} connected. Wake after 20 seconds, then press Enter. ')
+                    time.sleep(15)
+                    resumed = sample('resumed')
+                    trace = journal(start)
+                    record(trace)
+                    ok = resume_ok(trace, matches[-1], resumed)
+                    record('Same contract preserved across deep sleep', ok)
+                detach = int(time.time())
                 input('Unplug now, then press Enter. Leave disconnected. ')
                 sample('unplugged')
-                time.sleep(5)
+                time.sleep(2)
+                sample('after2s')
+                time.sleep(3)
                 sample('after5s')
                 time.sleep(10)
                 after = sample('after15s')
+                record('Detach journal', journal(detach))
                 led = input('Is the USB-C charging LED OFF? [y/n] ').strip().lower()
                 record('LED off', led)
                 now = thresholds()
@@ -115,7 +144,7 @@ def main():
                     record('STOP. Review this cycle before reconnecting.', journal(since))
                     return 1
                 record('PASS', charger, cycle)
-        record('PASS all six cycles')
+        record('PASS both sleep cycles' if sleep_test else 'PASS all six cycles')
     return 0
 
 

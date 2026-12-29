@@ -857,6 +857,17 @@ static int ucsi_get_connector_status(struct ucsi_connector *con, bool conn_ack)
 			  UCSI_MAX_DATA_LENGTH(con->ucsi));
 	int ret;
 
+	/* Keep the last complete status on a failed or short E490 read. */
+	if (con->ucsi->quirks & UCSI_E490_DELAYED_PDOS) {
+		DECLARE_BITMAP(status, UCSI_GET_CONNECTOR_STATUS_SIZE) = {};
+
+		ret = ucsi_send_command_common(con->ucsi, command, status, size,
+					       NULL, 0, conn_ack);
+		if (ret < 8)
+			return ret < 0 ? ret : -EPROTO;
+		memcpy(con->status, status, sizeof(status));
+		return 0;
+	}
 	ret = ucsi_send_command_common(con->ucsi, command, &con->status, size,
 				       NULL, 0, conn_ack);
 
@@ -953,6 +964,8 @@ static void e490_refresh(struct ucsi_connector *con)
 	if (!(con->ucsi->quirks & UCSI_E490_DELAYED_PDOS))
 		return;
 
+	if (con->e490.suspended)
+		return;
 	rdo = e490_contract(con);
 	con->rdo = rdo;
 	if (con->e490.rdo == rdo)
@@ -1511,7 +1524,16 @@ static int ucsi_check_connection(struct ucsi_connector *con)
 			e490_refresh(con);
 			return 0;
 		}
-		ucsi_register_partner(con);
+		if (con->ucsi->quirks & UCSI_E490_DELAYED_PDOS) {
+			typec_set_pwr_role(con->port, UCSI_CONSTAT(con, PWR_DIR));
+			ucsi_orientation(con);
+		}
+		ret = ucsi_register_partner(con);
+		if (con->ucsi->quirks & UCSI_E490_DELAYED_PDOS) {
+			if (ret)
+				return ret;
+			ucsi_port_psy_changed(con);
+		}
 		ucsi_pwr_opmode_change(con);
 		ucsi_partner_change(con);
 		e490_refresh(con);
@@ -1611,6 +1633,8 @@ static void ucsi_handle_connector_change(struct work_struct *work)
 	}
 
 	if (change & UCSI_CONSTAT_CONNECT_CHANGE) {
+		if (ucsi->quirks & UCSI_E490_DELAYED_PDOS)
+			con->e490.mismatch = 0;
 		typec_set_pwr_role(con->port, role);
 		ucsi_port_psy_changed(con);
 		ucsi_partner_change(con);
@@ -2191,6 +2215,107 @@ static u64 ucsi_get_supported_notifications(struct ucsi *ucsi)
 	return ntfy;
 }
 
+/* AC is a hint on this single-input laptop. Only connector status
+ * can change partner state. Suppress duplicate events for a persistent
+ * mismatch until the next observed transition or resume.
+ */
+static int e490_mismatch(struct ucsi_connector *con, bool online)
+{
+	if (online)
+		return !con->partner || !UCSI_CONSTAT(con, CONNECTED) ? 1 : 0;
+	if (con->partner && UCSI_CONSTAT(con, CONNECTED) &&
+	    !UCSI_CONSTAT(con, PWR_DIR) &&
+	    UCSI_CONSTAT(con, PWR_OPMODE) == UCSI_CONSTAT_PWR_OPMODE_PD)
+		return -1;
+	return 0;
+}
+
+static void e490_ac_check(struct work_struct *work)
+{
+	struct ucsi_connector *con = container_of(to_delayed_work(work),
+						 struct ucsi_connector, e490.ac_check);
+	struct power_supply *ac;
+	union power_supply_propval online;
+	int mismatch, ret;
+
+	ac = power_supply_get_by_name("AC");
+	if (!ac)
+		return;
+	ret = power_supply_get_property(ac, POWER_SUPPLY_PROP_ONLINE, &online);
+	power_supply_put(ac);
+	if (ret)
+		return;
+
+	mutex_lock(&con->lock);
+	if (con->e490.suspended)
+		goto out;
+	mismatch = e490_mismatch(con, online.intval);
+	if (con->e490.mismatch == mismatch)
+		goto out;
+	con->e490.mismatch = mismatch;
+	if (!mismatch)
+		goto out;
+
+	ret = ucsi_check_connection(con);
+	if (!ret)
+		con->e490.mismatch = e490_mismatch(con, online.intval);
+	dev_info(con->ucsi->dev,
+		 "E490 check %s ret=%d connected=%u partner=%u cached=%d\n",
+		 mismatch > 0 ? "attach" : "detach", ret,
+		 (unsigned int)UCSI_CONSTAT(con, CONNECTED),
+		 (unsigned int)!!con->partner, con->num_pdos);
+out:
+	mutex_unlock(&con->lock);
+}
+
+static int e490_ac_event(struct notifier_block *nb, unsigned long event, void *data)
+{
+	struct ucsi_connector *con = container_of(nb, struct ucsi_connector, e490.ac_event);
+	struct power_supply *psy = data;
+
+	if (event == PSY_EVENT_PROP_CHANGED && !strcmp(psy->desc->name, "AC"))
+		mod_delayed_work(con->wq, &con->e490.ac_check, HZ);
+	return NOTIFY_OK;
+}
+
+static void e490_stop_watch(struct ucsi *ucsi)
+{
+	struct ucsi_connector *con;
+
+	if (!ucsi->connector || !(ucsi->quirks & UCSI_E490_DELAYED_PDOS))
+		return;
+	for (con = ucsi->connector; con->port; con++) {
+		if (!con->e490.watching)
+			continue;
+		power_supply_unreg_notifier(&con->e490.ac_event);
+		cancel_delayed_work_sync(&con->e490.ac_check);
+		con->e490.watching = false;
+	}
+}
+
+static void e490_start_watch(struct ucsi *ucsi)
+{
+	struct ucsi_connector *con = ucsi->connector;
+	int ret;
+
+	if (!(ucsi->quirks & UCSI_E490_DELAYED_PDOS) || !con ||
+	    !con->port || con->e490.watching)
+		return;
+	mutex_lock(&con->lock);
+	con->e490.mismatch = 0;
+	mutex_unlock(&con->lock);
+	INIT_DELAYED_WORK(&con->e490.ac_check, e490_ac_check);
+	con->e490.ac_event.notifier_call = e490_ac_event;
+	ret = power_supply_reg_notifier(&con->e490.ac_event);
+	if (ret) {
+		dev_warn(ucsi->dev, "E490 AC notifier failed (%d)\n", ret);
+		return;
+	}
+	con->e490.watching = true;
+	/* Cover events that arrived before registration. */
+	mod_delayed_work(con->wq, &con->e490.ac_check, HZ);
+}
+
 /**
  * ucsi_init - Initialize UCSI interface
  * @ucsi: UCSI to be initialized
@@ -2279,6 +2404,7 @@ static int ucsi_init(struct ucsi *ucsi)
 		return ret;
 	if (UCSI_CCI_CONNECTOR(cci))
 		ucsi_connector_change(ucsi, UCSI_CCI_CONNECTOR(cci));
+	e490_start_watch(ucsi);
 
 	return 0;
 
@@ -2318,13 +2444,26 @@ static void ucsi_resume_work(struct work_struct *work)
 		if (ucsi->quirks & UCSI_E490_DELAYED_PDOS) {
 			/* The charger may have been attached while asleep. */
 			con->e490.suspended = false;
-			if (ret >= 0 && ucsi_check_connection(con))
-				ucsi_partner_task(con, ucsi_check_connection, 0, HZ);
+			if (ret < 0 || ucsi_check_connection(con)) {
+				e490_invalidate(con);
+				ucsi_port_psy_changed(con);
+			} else if (con->num_pdos &&
+				   (UCSI_CONSTAT(con, CHANGE) & UCSI_CONSTAT_CONNECT_CHANGE)) {
+				/* A replacement source can negotiate an identical RDO. */
+				e490_invalidate(con);
+				e490_refresh(con);
+			} else if (con->num_pdos) {
+				dev_info(ucsi->dev,
+					 "E490 kept rdo=%08x first=%08x selected=%08x pos=%d\n",
+					 con->e490.rdo, con->src_pdos[0],
+					 con->src_pdos[con->num_pdos - 1], con->num_pdos);
+			}
 		} else {
 			ucsi_partner_task(con, ucsi_check_connection, 1, 0);
 		}
 		mutex_unlock(&con->lock);
 	}
+	e490_start_watch(ucsi);
 }
 
 int ucsi_suspend(struct ucsi *ucsi)
@@ -2342,14 +2481,24 @@ int ucsi_suspend(struct ucsi *ucsi)
 
 	if (ucsi->quirks & UCSI_E490_DELAYED_PDOS)
 		cancel_work_sync(&ucsi->resume_work);
+	e490_stop_watch(ucsi);
 	for (i = 0; i < ucsi->cap.num_connectors; i++) {
 		struct ucsi_connector *con = &ucsi->connector[i];
 
 		cancel_work_sync(&con->work);
 		if (ucsi->quirks & UCSI_E490_DELAYED_PDOS) {
 			mutex_lock(&con->lock);
+			/* Cancel stale jobs but retain a complete, validated cache.
+			 * The first status read on resume rechecks role and RDO.
+			 */
+			if (con->num_pdos > 0 && con->num_pdos <= PDO_MAX_OBJECTS &&
+			    con->num_pdos == rdo_index(con->e490.rdo) &&
+			    con->e490.rdo == e490_contract(con) &&
+			    con->src_pdos[0] && con->src_pdos[con->num_pdos - 1])
+				con->e490.generation++;
+			else
+				e490_invalidate(con);
 			con->e490.suspended = true;
-			e490_invalidate(con);
 			mutex_unlock(&con->lock);
 		}
 	}
@@ -2526,6 +2675,7 @@ void ucsi_unregister(struct ucsi *ucsi)
 	/* Make sure that we are not in the middle of driver initialization */
 	cancel_delayed_work_sync(&ucsi->work);
 	cancel_work_sync(&ucsi->resume_work);
+	e490_stop_watch(ucsi);
 
 	ucsi_debugfs_unregister(ucsi);
 
@@ -2562,4 +2712,4 @@ MODULE_AUTHOR("Heikki Krogerus <heikki.krogerus@linux.intel.com>");
 MODULE_LICENSE("GPL v2");
 MODULE_DESCRIPTION("USB Type-C Connector System Software Interface driver");
 
-MODULE_INFO(e490_patch, "2.0");
+MODULE_INFO(e490_patch, "2.1");

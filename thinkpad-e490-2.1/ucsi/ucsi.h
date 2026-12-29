@@ -582,6 +582,10 @@ struct ucsi_connector {
 		u32 rdo;
 		u32 first;
 		bool suspended;
+		bool watching;
+		int mismatch;
+		struct notifier_block ac_event;
+		struct delayed_work ac_check;
 	} e490;
 };
 
