@@ -7,7 +7,9 @@ Two experimental Linux driver workarounds for a ThinkPad E490 where the USB-C ch
 | The LED stayed on and Linux still reported external power after unplugging. | [UCSI patch](patches/0002-delayed-pdos.patch) waits five seconds, reads the first fixed PDO, then reads the selected PDO two seconds later if needed. |
 | Reading the start and stop thresholds alternately could return the previous value. | [ThinkPad ACPI patch](patches/0001-threshold-read.patch) serializes the reads and repeats each successful query. It leaves the configured thresholds unchanged. |
 
-**Target hardware** is one Lenovo ThinkPad E490 (20N8) with BIOS `R0YET54P (1.37 )`, EC 1.23 and Fedora 45 x86_64. The installer and both workarounds check the exact vendor, model and BIOS strings. The package replaces three complete kernel modules. **DKMS 2.1 is an experimental candidate.** The detach prototype recovered one missed event after sleep. The integrated driver and missed attachment path need hardware validation. See the [test results and limitations](TESTING.md).
+**Target hardware** is one Lenovo ThinkPad E490 (20N8) with BIOS `R0YET54P (1.37 )`, EC 1.23 and Fedora 45 x86_64. The installer and both workarounds check the exact vendor, model and BIOS strings. The package replaces three complete kernel modules. **DKMS 2.1 is an experimental candidate.** On this machine, 2.1 passed six ordinary plug cycles and one deep-sleep cycle per charger. **Swapping chargers during sleep can still leave voltage data unavailable.** Recovery from a missed attachment remains unconfirmed.
+
+Read [the investigation from the first stuck LED through the timing experiments](INVESTIGATION.md) or go directly to the [2.1 hardware results](TESTING.md#21-hardware-results).
 
 ## Changes in 2.1
 
@@ -37,7 +39,7 @@ cat /proc/cmdline
 sudo ./install.sh
 ```
 
-The installer accepts stock modules or an intact Fedora 2.0 DKMS installation. It builds 2.1 before switching the selected kernel, keeping the 2.0 build and leaving other kernels alone. Fedora DKMS can select 2.1 for future kernels. If 2.1 is already registered, check DKMS status and use the DKMS commands for additional kernels. Remove any experimental blacklist for `ucsi_acpi` from the intended boot entry before testing. The installer leaves GRUB unchanged.
+The installer accepts stock modules or an intact Fedora 2.0 DKMS installation. If the target kernel still uses 1.0, use the removal instructions from that version and verify stock module selection before installing 2.1. It builds 2.1 before switching the selected kernel, keeping the 2.0 build and leaving other kernels alone. Fedora DKMS can select 2.1 for future kernels. If 2.1 is already registered, check DKMS status and use the DKMS commands for additional kernels. Remove any experimental blacklist for `ucsi_acpi` from the intended boot entry before testing. The installer leaves GRUB unchanged.
 
 The installer copies the sources to `/usr/src/thinkpad-e490-2.1`, registers them with DKMS, builds and installs for the running kernel, checks module selection and regenerates its initramfs. An optional full kernel release selects another installed kernel with matching development files. Reboot into the target kernel to activate the modules.
 
